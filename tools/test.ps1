@@ -142,12 +142,23 @@ Test-Case 'Invoke-AcBlock mode dry-run tidak mengubah apa pun' {
     Should-Be ([IO.File]::ReadAllText((Get-AcHostsPath))) $hostsBefore 'hosts asli tidak berubah'
 }
 
-Test-Case 'Script dist berhenti dengan rapi tanpa Administrator' {
+Test-Case 'Script dist berhenti dengan rapi (exit code jelas)' {
     $dist = Join-Path $root 'dist\sap2000.ps1'
     if (-not (Test-Path -LiteralPath $dist)) { throw 'dist\sap2000.ps1 belum dibuild (jalankan build.ps1).' }
+
+    $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($isAdmin) {
+        # Runner/CI biasanya sudah Administrator dan tidak punya SAP2000,
+        # jadi yang diuji adalah jalur "folder tidak ditemukan" (exit 3).
+        $expected = 3
+    } else {
+        $expected = 4
+    }
+
     $out = & pwsh -NoProfile -ExecutionPolicy Bypass -File $dist -NoElevate 2>&1
     $code = $LASTEXITCODE
-    Should-Be $code 4 'exit code tanpa admin'
+    Should-Be $code $expected 'exit code (admin=' + $isAdmin + ')'
 }
 
 Test-Case 'Kode dist aman dipanggil lewat iex (tidak menutup sesi)' {
