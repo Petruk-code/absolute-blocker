@@ -1,0 +1,30 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build dist
+        shell: pwsh
+        run: ./build.ps1
+
+      - name: Test
+        shell: pwsh
+        run: ./tools/test.ps1
+
+      - name: Pastikan dist cocok dengan sumber
+        shell: pwsh
+        run: |
+          git diff --exit-code -- dist
+          if ($LASTEXITCODE -ne 0) {
+            Write-Host 'dist/ tidak sinkron dengan src/. Jalankan build.ps1 lalu commit.' -ForegroundColor Red
+            exit 1
+          }

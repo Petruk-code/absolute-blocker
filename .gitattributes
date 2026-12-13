@@ -1,0 +1,6 @@
+# Semua file teks memakai LF supaya hasil build identik di Windows/Linux.
+* text=auto eol=lf
+
+# File batch tetap CRLF (label/goto lebih aman dengan CRLF).
+*.cmd text eol=crlf
+*.bat text eol=crlf

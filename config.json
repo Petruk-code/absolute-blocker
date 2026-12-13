@@ -1,0 +1,12 @@
+{
+  "owner": "Petruk-code",
+  "repo": "absolute-blocker",
+  "branch": "main",
+  "baseUrl": "",
+  "version": "1.0.0",
+  "targets": [
+    { "file": "sap2000.ps1", "mode": "block", "products": ["sap2000"] },
+    { "file": "etabs.ps1", "mode": "block", "products": ["etabs"] },
+    { "file": "unblock.ps1", "mode": "unblock", "products": ["sap2000", "etabs"] }
+  ]
+}

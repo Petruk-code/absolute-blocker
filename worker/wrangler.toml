@@ -1,0 +1,8 @@
+name = "absolute-blocker"
+main = "worker.js"
+compatibility_date = "2026-06-01"
+
+# Ganti dengan domain Anda. Zone harus sudah ada di akun Cloudflare yang sama.
+# routes = [
+#   { pattern = "blok.absolutecomputer.com/*", zone_name = "absolutecomputer.com" }
+# ]
