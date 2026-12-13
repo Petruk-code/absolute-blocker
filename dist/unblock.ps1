@@ -25,7 +25,7 @@ $script:AcSelfUrl   = 'https://raw.githubusercontent.com/Petruk-code/absolute-bl
 $script:AcMode      = 'block'
 $script:AcBrand     = 'Absolute Computer'
 $script:AcBrandUrl  = 'www.absolutecomputer.com'
-$script:AcVersion   = '1.0.0'
+$script:AcVersion   = '1.1.0'
 $script:AcLogFile   = $null
 $script:AcBackups   = @{}
 
@@ -112,22 +112,46 @@ function Get-AcParsedVersion {
     return [version]($parts[0..3] -join '.')
 }
 
-function Get-AcAppFolder {
+function Get-AcVendorRoots {
+    param([string]$Vendor)
+
+    $list = New-Object System.Collections.Generic.List[string]
+    foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if (-not $base) { continue }
+        $list.Add((Join-Path $base $Vendor))
+    }
+    return $list.ToArray()
+}
+
+function Get-AcCommonRoots {
+    param([string]$Vendor)
+
+    $list = New-Object System.Collections.Generic.List[string]
+    foreach ($base in @($env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if (-not $base) { continue }
+        $list.Add((Join-Path (Join-Path $base 'Common Files') $Vendor))
+    }
+    return $list.ToArray()
+}
+
+function Get-AcAppFolders {
     param($Target)
 
     if ($AppFolder) {
-        if (Test-Path -LiteralPath $AppFolder -PathType Container) { return $AppFolder }
-        Write-AcFail ('Folder tidak ditemukan: ' + $AppFolder)
-        return $null
+        foreach ($item in @($AppFolder -split ';')) {
+            $candidate = $item.Trim()
+            if (-not $candidate) { continue }
+            if (-not (Test-Path -LiteralPath $candidate -PathType Container)) {
+                Write-AcFail ('Folder tidak ditemukan: ' + $candidate)
+                return @()
+            }
+        }
+        return @($AppFolder -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     }
 
-    $roots = @()
-    if ($env:ProgramFiles) { $roots += (Join-Path $env:ProgramFiles 'Computers and Structures') }
-    if (${env:ProgramFiles(x86)}) { $roots += (Join-Path ${env:ProgramFiles(x86)} 'Computers and Structures') }
-
     $found = New-Object System.Collections.Generic.List[object]
-    foreach ($root in $roots) {
-        if (-not (Test-Path -LiteralPath $root)) { continue }
+    foreach ($root in @($Target.Roots)) {
+        if (-not $root -or -not (Test-Path -LiteralPath $root)) { continue }
         foreach ($pattern in $Target.FolderPatterns) {
             $dirs = @(Get-ChildItem -LiteralPath $root -Directory -Filter $pattern -ErrorAction SilentlyContinue)
             foreach ($dir in $dirs) {
@@ -139,28 +163,43 @@ function Get-AcAppFolder {
                     $found.Add([pscustomobject]@{
                         FullName = $dir.FullName
                         Version  = (Get-AcParsedVersion -Name $dir.Name)
+                        Extra    = $false
                     })
                 }
             }
         }
     }
 
-    if ($found.Count -eq 0) { return $null }
+    foreach ($extra in @($Target.ExtraFolders)) {
+        if (-not $extra -or -not (Test-Path -LiteralPath $extra -PathType Container)) { continue }
+        $known = $false
+        foreach ($item in $found) {
+            if ($item.FullName -eq $extra) { $known = $true; break }
+        }
+        if (-not $known) {
+            $found.Add([pscustomobject]@{
+                FullName = $extra
+                Version  = [version]'0.0.0.0'
+                Extra    = $true
+            })
+        }
+    }
+
+    if ($found.Count -eq 0) { return @() }
+
+    if ($Target.AllFolders) {
+        return @($found | Sort-Object -Property FullName | ForEach-Object { $_.FullName })
+    }
 
     $sorted = @($found | Sort-Object -Property Version -Descending)
-    if ($sorted.Count -gt 1) {
-        Write-AcDim 'Folder terdeteksi:'
-        foreach ($item in $sorted) { Write-AcDim ('  - ' + $item.FullName) }
-        Write-AcDim ('Memakai versi terbaru: ' + $sorted[0].FullName)
-    }
-    return $sorted[0].FullName
+    return @($sorted[0].FullName)
 }
 
 function Get-AcExeList {
     param([string]$Folder, $Target)
 
     $excludes = New-Object System.Collections.Generic.List[string]
-    foreach ($item in @('unins', 'uninstall', 'vc_redist', 'vcredist', 'dotnetfx')) { $excludes.Add($item) }
+    foreach ($item in @('unins', 'uninstall', 'vc_redist', 'vcredist', 'dotnetfx', 'setup')) { $excludes.Add($item) }
     foreach ($item in @($Target.ExcludeKeywords)) {
         if ($item) { $excludes.Add(([string]$item).ToLowerInvariant()) }
     }
@@ -446,7 +485,7 @@ function Test-AcFirewallAvailable {
 }
 
 function Invoke-AcFirewallBlock {
-    param($Target, [string]$Folder)
+    param($Target, [string[]]$Folders)
 
     $result = [pscustomobject]@{
         Exes    = 0
@@ -474,7 +513,11 @@ function Invoke-AcFirewallBlock {
         [void]$existing.Add($rule.DisplayName)
     }
 
-    $exes = @(Get-AcExeList -Folder $Folder -Target $Target)
+    $collected = New-Object System.Collections.Generic.List[string]
+    foreach ($folder in @($Folders)) {
+        foreach ($exe in @(Get-AcExeList -Folder $folder -Target $Target)) { $collected.Add($exe) }
+    }
+    $exes = @($collected | Sort-Object -Unique)
     $result.Exes = $exes.Count
 
     if ($exes.Count -eq 0) {
@@ -482,7 +525,12 @@ function Invoke-AcFirewallBlock {
         return $result
     }
 
+    # Kalau file sangat banyak (mis. Autodesk), jangan cetak satu baris per exe.
+    $verbose = ($exes.Count -le 40)
+    $index = 0
+
     foreach ($exe in $exes) {
+        $index++
         $leaf = Split-Path -Leaf $exe
         $addedForExe = 0
 
@@ -491,8 +539,8 @@ function Invoke-AcFirewallBlock {
             if ($existing.Contains($display)) { continue }
 
             if ($DryRun) {
-                Write-AcInfo ('[dry-run] ' + $display)
                 $addedForExe++
+                if ($verbose) { Write-AcInfo ('[dry-run] ' + $display) }
                 continue
             }
 
@@ -517,14 +565,24 @@ function Invoke-AcFirewallBlock {
 
         if ($addedForExe -gt 0) {
             $result.Added += $addedForExe
-            if ($DryRun) {
-                Write-AcInfo ('[dry-run] ' + $leaf + ' akan diblokir')
-            } else {
-                Write-AcOk ($leaf + ' - diblokir')
+            if ($verbose) {
+                if ($DryRun) {
+                    Write-AcInfo ('[dry-run] ' + $leaf + ' akan diblokir')
+                } else {
+                    Write-AcOk ($leaf + ' - diblokir')
+                }
             }
         } else {
             $result.Existing++
-            Write-AcSkip ($leaf + ' - sudah diblokir')
+            if ($verbose) { Write-AcSkip ($leaf + ' - sudah diblokir') }
+        }
+
+        if (-not $verbose -and ($index % 25 -eq 0 -or $index -eq $exes.Count)) {
+            if ($DryRun) {
+                Write-AcInfo ('[dry-run] ' + $index + '/' + $exes.Count + ' file diperiksa')
+            } else {
+                Write-AcInfo ($index + '/' + $exes.Count + ' file diproses')
+            }
         }
     }
 
@@ -589,15 +647,23 @@ function Write-AcUnblockHint {
 }
 
 function Invoke-AcBlock {
-    param($Target, [string]$Folder)
+    param($Target, [string[]]$Folders)
 
     Write-AcBanner -Title (Get-AcProductTitle -Target $Target) `
                    -Subtitle 'Blokir lisensi online (Windows Firewall + hosts file)'
 
     Write-AcSection 'Produk'
     Write-AcInfo ('Nama     : ' + $Target.Title)
-    Write-AcInfo ('Folder   : ' + $Folder)
+    $shown = @($Folders)
+    if ($shown.Count -le 6) {
+        foreach ($folder in $shown) { Write-AcInfo ('Folder   : ' + $folder) }
+    } else {
+        Write-AcInfo ('Folder   : ' + $shown.Count + ' folder')
+        foreach ($folder in $shown[0..4]) { Write-AcDim ('           - ' + $folder) }
+        Write-AcDim ('           ... dan ' + ($shown.Count - 5) + ' folder lainnya')
+    }
     Write-AcInfo ('Sumber   : ' + $Target.Source)
+    if ($Target.Note) { Write-AcDim ('Catatan  : ' + $Target.Note) }
     if ($DryRun) { Write-AcWarn 'Mode DRY-RUN - tidak ada perubahan yang disimpan.' }
     Write-AcLine ''
 
@@ -608,7 +674,7 @@ function Invoke-AcBlock {
     if ($SkipFirewall) {
         Write-AcSkip 'Dilewati karena -SkipFirewall.'
     } else {
-        $firewall = Invoke-AcFirewallBlock -Target $Target -Folder $Folder
+        $firewall = Invoke-AcFirewallBlock -Target $Target -Folders $Folders
     }
 
     Write-AcSection '2. File hosts'
@@ -739,57 +805,165 @@ function Invoke-AcMain {
     Write-AcBanner -Title (Get-AcProductTitle -Target $bannerTarget) `
                    -Subtitle 'Blokir lisensi online (Windows Firewall + hosts file)'
 
-    $folder = Get-AcAppFolder -Target $bannerTarget
-    if (-not $folder) {
+    $folders = @(Get-AcAppFolders -Target $bannerTarget)
+    if ($folders.Count -eq 0) {
         Write-AcFail ('Folder instalasi tidak ditemukan untuk ' + $bannerTarget.Title + '.')
         Write-AcDim 'Pastikan aplikasi sudah terpasang, atau tentukan folder manual dengan:'
         Write-AcDim ('  ' + $bannerTarget.Id + '.ps1 -AppFolder "C:\Program Files\..."')
         return 3
     }
 
-    return (Invoke-AcBlock -Target $bannerTarget -Folder $folder)
+    return (Invoke-AcBlock -Target $bannerTarget -Folders $folders)
 }
 
 # ===========================================================================
 #  KATALOG PRODUK
 #  Satu tempat untuk mengatur semua yang perlu diblokir.
-#  Setelah diubah, jalankan:  pwsh -File build.ps1
+#
+#  Menambah aplikasi lain:
+#    1. tambahkan satu blok @{ ... } di bawah
+#    2. tambahkan target di config.json
+#    3. jalankan: pwsh -File build.ps1
+#
+#  Field:
+#    Id              dipakai untuk nama grup firewall + nama log (huruf kecil)
+#    Title           nama yang tampil di layar
+#    Source          keterangan server lisensi (kosmetik)
+#    Roots           folder induk yang berisi folder aplikasi
+#    FolderPatterns  pola nama folder di dalam Roots (boleh wildcard)
+#    AllFolders      $true  = blokir semua folder yang cocok
+#                    $false = hanya versi terbaru
+#    ExtraFolders    folder tambahan (mis. folder licensing di Common Files)
+#    ExcludeKeywords kata kunci nama exe yang tidak boleh diblokir
+#    Domains         domain untuk file hosts (daftar awal, silakan sesuaikan)
+#    Directions      arah rule firewall
+#    Note            catatan tambahan yang ditampilkan sebelum proses
 # ===========================================================================
 
 $AcCatalog = @{
     sap2000 = @{
-        Id             = 'sap2000'
-        ShortName      = 'SAP2000'
-        Title          = 'CSI SAP2000'
-        Source         = 'CSi license server (csiamerica.com)'
-        FolderPatterns = @('SAP2000 *', 'SAP2000')
+        Id              = 'sap2000'
+        Title           = 'CSI SAP2000'
+        Source          = 'CSi license server (csiamerica.com)'
+        Roots           = (Get-AcVendorRoots -Vendor 'Computers and Structures')
+        FolderPatterns  = @('SAP2000 *', 'SAP2000')
+        AllFolders      = $false
+        ExtraFolders    = @()
         ExcludeKeywords = @()
-        Domains        = @(
+        Domains         = @(
             'license.csiamerica.com'
             'licensing.computersandstructures.com'
             'activation.csiamerica.com'
         )
-        Directions     = @('Outbound', 'Inbound')
+        Directions      = @('Outbound', 'Inbound')
+        Note            = 'Hanya versi terbaru yang diblokir.'
     }
 
     etabs = @{
-        Id             = 'etabs'
-        ShortName      = 'ETABS'
-        Title          = 'CSI ETABS'
-        Source         = 'CSi license server (csiamerica.com)'
-        FolderPatterns = @('ETABS *', 'ETABS')
+        Id              = 'etabs'
+        Title           = 'CSI ETABS'
+        Source          = 'CSi license server (csiamerica.com)'
+        Roots           = (Get-AcVendorRoots -Vendor 'Computers and Structures')
+        FolderPatterns  = @('ETABS *', 'ETABS')
+        AllFolders      = $false
+        ExtraFolders    = @()
         ExcludeKeywords = @()
-        Domains        = @(
+        Domains         = @(
             'license.csiamerica.com'
             'licensing.computersandstructures.com'
             'activation.csiamerica.com'
         )
-        Directions     = @('Outbound', 'Inbound')
+        Directions      = @('Outbound', 'Inbound')
+        Note            = 'Hanya versi terbaru yang diblokir.'
+    }
+
+    corel = @{
+        Id              = 'corel'
+        Title           = 'CorelDRAW Graphics Suite'
+        Source          = 'Corel activation server (corel.com)'
+        Roots           = (Get-AcVendorRoots -Vendor 'Corel')
+        FolderPatterns  = @('Corel*')
+        AllFolders      = $true
+        ExtraFolders    = @()
+        ExcludeKeywords = @()
+        Domains         = @(
+            'apps.corel.com'
+            'origin-mc.corel.com'
+            'iws.corel.com'
+        )
+        Directions      = @('Outbound', 'Inbound')
+        Note            = 'Jalankan ini sebelum aktivasi CorelDRAW.'
+    }
+
+    adobe = @{
+        Id              = 'adobe'
+        Title           = 'Adobe Creative Cloud'
+        Source          = 'Adobe licensing server (adobe.com)'
+        Roots           = (Get-AcVendorRoots -Vendor 'Adobe')
+        FolderPatterns  = @('Adobe *')
+        AllFolders      = $true
+        ExtraFolders    = @(Get-AcCommonRoots -Vendor 'Adobe\AdobeGCClient')
+        ExcludeKeywords = @()
+        Domains         = @(
+            'activate.adobe.com'
+            'practivate.adobe.com'
+            'ereg.adobe.com'
+            'activate.wip.adobe.com'
+            'activate-sea.adobe.com'
+            'activate-sjc0.adobe.com'
+            'wwis-dubc1-vip60.adobe.com'
+            'wip.adobe.com'
+            'wip1.adobe.com'
+            'wip2.adobe.com'
+            'wip3.adobe.com'
+            'wip4.adobe.com'
+            '3dns.adobe.com'
+            '3dns-1.adobe.com'
+            '3dns-2.adobe.com'
+            '3dns-3.adobe.com'
+            '3dns-4.adobe.com'
+            'adobe-dns.adobe.com'
+            'adobe-dns-1.adobe.com'
+            'adobe-dns-2.adobe.com'
+            'adobe-dns-3.adobe.com'
+            'adobe-dns-4.adobe.com'
+            'lm.licenses.adobe.com'
+            'licenses.adobe.com'
+            'genuine.adobe.com'
+            'ccmdls.adobe.com'
+            'cc-api-data.adobe.io'
+            'ims-na1.adobelogin.com'
+            'na1r.services.adobe.com'
+            'prod.adobecc.com'
+        )
+        Directions      = @('Outbound', 'Inbound')
+        Note            = 'Semua aplikasi Adobe yang terpasang ikut diblokir.'
+    }
+
+    autodesk = @{
+        Id              = 'autodesk'
+        Title           = 'Autodesk (AutoCAD, Revit, dll)'
+        Source          = 'Autodesk licensing server (autodesk.com)'
+        Roots           = (Get-AcVendorRoots -Vendor 'Autodesk')
+        FolderPatterns  = @('*')
+        AllFolders      = $true
+        ExtraFolders    = @(Get-AcCommonRoots -Vendor 'Autodesk Shared')
+        ExcludeKeywords = @()
+        Domains         = @(
+            'registeronce.autodesk.com'
+            'register.api.autodesk.com'
+            'register.autodesk.com'
+            'activation.autodesk.com'
+            'genuine-software.autodesk.com'
+            'up.autodesk.com'
+        )
+        Directions      = @('Outbound', 'Inbound')
+        Note            = 'Banyak file: proses bisa 1-3 menit. Semua produk Autodesk ikut diblokir.'
     }
 }
 
 $script:AcMode = 'unblock'
-$script:AcTargets = @($AcCatalog.sap2000, $AcCatalog.etabs)
+$script:AcTargets = @($AcCatalog.sap2000, $AcCatalog.etabs, $AcCatalog.corel, $AcCatalog.adobe, $AcCatalog.autodesk)
 # ===========================================================================
 #  ENTRY POINT
 # ===========================================================================

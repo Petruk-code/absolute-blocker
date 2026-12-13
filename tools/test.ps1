@@ -78,6 +78,68 @@ Test-Case 'Get-AcExeList menyaring installer' {
     Should-Be $names 'SAP2000.exe;CSiLicense.exe' 'daftar exe'
 }
 
+Test-Case 'Get-AcAppFolders mendukung banyak folder + ExtraFolders' {
+    $base = Join-Path $tmp 'pf'
+    $null = New-Item -ItemType Directory -Path (Join-Path $base 'Adobe\Adobe Photoshop 2024') -Force
+    $null = New-Item -ItemType Directory -Path (Join-Path $base 'Adobe\Adobe Illustrator 2024') -Force
+    $extra = Join-Path $tmp 'gc'
+    $null = New-Item -ItemType Directory -Path $extra -Force
+
+    $target = @{
+        Id             = 'adobe'
+        Roots          = @((Join-Path $base 'Adobe'))
+        FolderPatterns = @('Adobe *')
+        ExtraFolders   = @($extra)
+        AllFolders     = $true
+        ExcludeKeywords = @()
+    }
+    $folders = @(Get-AcAppFolders -Target $target)
+    Should-Be $folders.Count 3 'semua folder'
+    Should-Be ($folders -join ';').Contains('Adobe Photoshop 2024') $true 'photoshop'
+    Should-Be ($folders -join ';').Contains('gc') $true 'extra folder'
+}
+
+Test-Case 'Get-AcAppFolders hanya versi terbaru kalau AllFolders=false' {
+    $root = Join-Path $tmp 'csi\Computers and Structures'
+    $null = New-Item -ItemType Directory -Path (Join-Path $root 'SAP2000 26') -Force
+    $null = New-Item -ItemType Directory -Path (Join-Path $root 'SAP2000 27') -Force
+
+    $target = @{
+        Id             = 'sap2000'
+        Roots          = @($root)
+        FolderPatterns = @('SAP2000 *')
+        ExtraFolders   = @()
+        AllFolders     = $false
+        ExcludeKeywords = @()
+    }
+    $folders = @(Get-AcAppFolders -Target $target)
+    Should-Be $folders.Count 1 'satu folder'
+    Should-Be (Split-Path -Leaf $folders[0]) 'SAP2000 27' 'versi terbaru'
+}
+
+Test-Case 'Folder tidak ada menghasilkan daftar kosong' {
+    $target = @{
+        Roots          = @((Join-Path $tmp 'tidak-ada'))
+        FolderPatterns = @('*')
+        ExtraFolders   = @()
+        AllFolders     = $true
+    }
+    $got = @(Get-AcAppFolders -Target $target)
+    Should-Be $got.Count 0 'kosong'
+}
+
+Test-Case 'Katalog semua produk punya field wajib' {
+    foreach ($key in $AcCatalog.Keys) {
+        $p = $AcCatalog[$key]
+        foreach ($field in @('Id', 'Title', 'Source', 'Roots', 'FolderPatterns', 'Domains', 'Directions')) {
+            if (-not $p.ContainsKey($field)) { throw ($key + ' tidak punya field ' + $field) }
+        }
+        Should-Be $p.Id $key ('Id ' + $key)
+        if (@($p.Domains).Count -eq 0) { throw ($key + ' tidak punya domain') }
+        if (@($p.FolderPatterns).Count -eq 0) { throw ($key + ' tidak punya FolderPatterns') }
+    }
+}
+
 Test-Case 'Test-AcHostsLineForDomain akurat' {
     Should-Be (Test-AcHostsLineForDomain -Line '127.0.0.1 license.csiamerica.com' -Domain 'license.csiamerica.com') $true 'plain'
     Should-Be (Test-AcHostsLineForDomain -Line '127.0.0.1 license.csiamerica.com # Absolute Computer Blocker (sap2000)' -Domain 'license.csiamerica.com') $true 'dengan komentar'
@@ -137,7 +199,7 @@ Test-Case 'Invoke-AcBlock mode dry-run tidak mengubah apa pun' {
     $DryRun = $true
     $hostsBefore = [IO.File]::ReadAllText((Get-AcHostsPath))
 
-    $code = Invoke-AcBlock -Target $AcCatalog.sap2000 -Folder $app
+    $code = Invoke-AcBlock -Target $AcCatalog.sap2000 -Folders @($app)
     Should-Be $code 0 'exit code'
     Should-Be ([IO.File]::ReadAllText((Get-AcHostsPath))) $hostsBefore 'hosts asli tidak berubah'
 }

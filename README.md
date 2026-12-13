@@ -11,7 +11,21 @@ irm https://raw.githubusercontent.com/Petruk-code/absolute-blocker/main/dist/sap
 | ------------ | ----------------------------------------------------------------------------------------- |
 | **SAP2000**  | `irm https://raw.githubusercontent.com/Petruk-code/absolute-blocker/main/dist/sap2000.ps1 \| iex` |
 | **ETABS**    | `irm https://raw.githubusercontent.com/Petruk-code/absolute-blocker/main/dist/etabs.ps1 \| iex`   |
-| **Buka blokir** | `irm https://raw.githubusercontent.com/Petruk-code/absolute-blocker/main/dist/unblock.ps1 \| iex` |
+| **CorelDRAW** | `irm https://raw.githubusercontent.com/Petruk-code/absolute-blocker/main/dist/corel.ps1 \| iex`   |
+| **Adobe**    | `irm https://raw.githubusercontent.com/Petruk-code/absolute-blocker/main/dist/adobe.ps1 \| iex`   |
+| **Autodesk** | `irm https://raw.githubusercontent.com/Petruk-code/absolute-blocker/main/dist/autodesk.ps1 \| iex` |
+| **Buka blokir semua** | `irm https://raw.githubusercontent.com/Petruk-code/absolute-blocker/main/dist/unblock.ps1 \| iex` |
+
+Cakupan tiap produk:
+
+- **SAP2000 / ETABS** - versi terbaru saja (`SAP2000 *`, `ETABS *`).
+- **CorelDRAW** - semua folder `C:\Program Files\Corel\Corel*` (64 & 32 bit).
+- **Adobe** - semua `C:\Program Files\Adobe\Adobe *` + `AdobeGCClient` di Common Files.
+- **Autodesk** - semua `...\Autodesk\*` + `Common Files\Autodesk Shared` (termasuk
+  `AdskLicensingAgent`). Karena ratusan exe, proses bisa 1-3 menit.
+
+> Daftar domain di file hosts adalah titik awal yang lazim dipakai. Kalau masih
+> ada aktivasi yang lolos, tambahkan domainnya di `src/20-catalog.ps1`.
 
 ---
 
@@ -82,22 +96,26 @@ irm https://blok.absolutecomputer.com/unblock | iex
 
 **Windows Firewall** (`1. Windows Firewall`)
 
-- Mencari folder instalasi terbaru secara otomatis:
-  `C:\Program Files\Computers and Structures\SAP2000 *` atau `ETABS *`
-  (termasuk `Program Files (x86)`).
-- Mendaftarkan *semua* `*.exe` di folder itu sebagai rule **block** arah
+- Folder instalasi dideteksi otomatis per vendor (lihat `src/20-catalog.ps1`):
+  - CSI: `C:\Program Files\Computers and Structures\SAP2000 *` / `ETABS *`
+  - Corel: `C:\Program Files\Corel\Corel*`
+  - Adobe: `C:\Program Files\Adobe\Adobe *`
+  - Autodesk: `C:\Program Files\Autodesk\*`
+  (semuanya juga dicek di `Program Files (x86)`).
+- Mendaftarkan `*.exe` di folder itu sebagai rule **block** arah
   **Outbound + Inbound** untuk semua profil jaringan.
 - Rule diberi grup `AbsoluteComputer Blocker - <produk>`, jadi mudah dihapus.
-- Installer (`unins*`, `vc_redist`, `dotnetfx`) dilewati.
+- Installer (`unins*`, `vc_redist`, `dotnetfx`, `setup`) dilewati.
 - Kalau ada rule yang sudah ada, dilewati (tidak dobel).
+- Beberapa produk memakai `ExtraFolders` (mis. `AdobeGCClient`,
+  `Common Files\Autodesk Shared`).
 
 **File hosts** (`2. File hosts`)
 
 - Menambahkan `127.0.0.1 <domain>` dengan penanda
-  `# Absolute Computer Blocker (<produk>)` untuk:
-  - `license.csiamerica.com`
-  - `licensing.computersandstructures.com`
-  - `activation.csiamerica.com`
+  `# Absolute Computer Blocker (<produk>)` untuk domain produk terkait,
+  misalnya `license.csiamerica.com`, `activate.adobe.com`,
+  `registeronce.autodesk.com`, `apps.corel.com`.
 - File hosts lama dibackup dulu, lalu `ipconfig /flushdns`.
 
 **Pencatatan**
@@ -146,7 +164,78 @@ penanda). Entri hosts lain tidak disentuh.
 
 ---
 
-## 7. Struktur proyek
+## 7. Menambah aplikasi lain
+
+Tidak perlu menyentuh kode inti. Cukup 3 langkah:
+
+**Langkah 1 - tambahkan entri di `src/20-catalog.ps1`:**
+
+```powershell
+sketchup = @{
+    Id              = 'sketchup'
+    Title           = 'SketchUp Pro'
+    Source          = 'SketchUp licensing (trimble.com)'
+    Roots           = (Get-AcVendorRoots -Vendor 'SketchUp')
+    FolderPatterns  = @('SketchUp *')
+    AllFolders      = $true
+    ExtraFolders    = @()
+    ExcludeKeywords = @()
+    Domains         = @('licensing.sketchup.com', 'warehouse.sketchup.com')
+    Directions      = @('Outbound', 'Inbound')
+    Note            = 'Hanya folder SketchUp.'
+}
+```
+
+**Langkah 2 - daftarkan target di `config.json`:**
+
+```json
+{ "file": "sketchup.ps1", "mode": "block", "products": ["sketchup"] }
+```
+
+Dan tambahkan `"sketchup"` ke daftar produk di target `unblock.ps1`.
+
+**Langkah 3 - build dan push:**
+
+```powershell
+pwsh -File build.ps1
+pwsh -File tools\test.ps1
+git add -A
+git commit -m "feat: tambah SketchUp"
+git push
+```
+
+URL baru otomatis jadi:
+
+```
+irm https://raw.githubusercontent.com/Petruk-code/absolute-blocker/main/dist/sketchup.ps1 | iex
+```
+
+### Kalau aplikasinya tidak ada di `Program Files`
+
+Pakai `ExtraFolders` untuk folder absolut, atau jalankan dengan `-AppFolder`:
+
+```powershell
+.\dist\sketchup.ps1 -AppFolder "D:\Apps\SketchUp 2024"
+.\dist\sketchup.ps1 -AppFolder "D:\Apps\A;D:\Apps\B"   # beberapa folder
+```
+
+### Tips menyusun katalog
+
+- **Aplikasi dengan banyak versi terpasang bersamaan** (mis. `Adobe *`):
+  `AllFolders = $true`.
+- **Aplikasi yang cukup satu versi terbaru** (mis. CSI):
+  `AllFolders = $false`.
+- **Licensing client terpisah** (Adobe GC, Autodesk AdskLicensing):
+  masukkan foldernya ke `ExtraFolders`.
+- **Jangan blokir folder induk vendor** (mis. `C:\Program Files\Adobe`).
+  Pakai `Roots` = folder induk + `FolderPatterns` = nama aplikasi, supaya
+  deteksinya tepat.
+- Kalau ada exe yang harus tetap jalan, tambahkan potongan namanya ke
+  `ExcludeKeywords` (mis. `@('helper', 'update')`).
+
+---
+
+## 8. Struktur proyek
 
 ```
 config.json              pengaturan repo, branch, versi, target build
@@ -178,7 +267,7 @@ PowerShell 7). `build.ps1` dan `verify.ps1` akan menolak karakter non-ASCII.
 
 ---
 
-## 8. Catatan
+## 9. Catatan
 
 - Script mengubah konfigurasi sistem (firewall + hosts) dan butuh Administrator.
   Baca dan jalankan hanya dari sumber yang Anda percaya.
